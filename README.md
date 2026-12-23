@@ -60,7 +60,7 @@ sh /tmp/wafcheck.sh app.example.com
 # Only count activity after a given log time
 sh /tmp/wafcheck.sh app.example.com "2026-03-03 01:30:00"
 
-# Show the last 20 matches for one rule (SENSITIVE INFO MAY BE SHOWN)
+# Show the last 20 matches for one rule (SENSITIVE)
 sh /tmp/wafcheck.sh app.example.com -d 920370
 
 # Read a different log file, such as an extracted older log
@@ -87,6 +87,8 @@ ID       BLOCKED    HITS   IPS  TYPE      MESSAGE
       6  920370 | score 5 | /api/reports/save
       2  920370 + 942100 | score 10 | /api/search
 
+--- WAF blocks with no rule to show (why | URL) - check the raw log for these
+
 --- Where each rule matched (ID | URL | parameter)
       6  920370 | /api/reports/save | ARGS:body
       2  942100 | /api/search | ARGS:query
@@ -110,10 +112,26 @@ Here, `920370` alone blocked six saves. The two searches also matched `942100`, 
 | **Over the limit but not blocked** | Requests that reached the blocking score but were let through, usually because the policy is in Monitor mode. Only shown when there are some. |
 | **Rules that fired** | Each rule's blocked requests, total requests hit and number of client IPs |
 | **Rules behind each block** | The rule IDs involved in each block, with the anomaly score. Start here. |
+| **WAF blocks with no rule to show** | Requests the WAF refused where the script can't name the rule. See below. |
 | **Where each rule matched** | The URL and parameter name, never the submitted value |
 | **Rules that gave up on a large request** | Checks that ran out of processing limits. These aren't matches, so don't skip them. |
 | **Blocked proxy page requests** | Where blocked `proxy.ashx`, `.jsp` or `.php` requests were going, for applications that use a proxy page |
 | **403s NOT caused by filter rules** | Refusals that skipping rule IDs won't fix, such as blocked countries or an application's own 403s |
+
+### WAF blocks with no rule to show
+
+These are blocks you can't explain from the rest of the summary, so check the raw log. When there are any, a count also appears near the top.
+
+| Reason shown | Meaning |
+|---|---|
+| `no matching rule line` | The log has a 403 marked `WAF Anomaly`, but no blocking entry for that client and URL |
+| `blocked, but no rule ID logged` | The request was blocked, but no matching rule was logged for it |
+
+Search the raw log for the URL. This output is **sensitive**:
+
+```sh
+grep -F '/the/url' /log/reverseproxy.log
+```
 
 ### Rule types
 
@@ -153,7 +171,7 @@ URL paths can still reveal names or internal details, so read through any output
 
 - **It's a snapshot.** It reads one log file each time and doesn't watch for new entries.
 - **Older logs aren't included** unless you extract them and point `LOG` at each one.
-- **Some blocks can be missed.** A 403 logged as `WAF Anomaly` is left out of the "NOT caused by filter rules" section, even if no matching rule line was found for it.
+- **Unexplained blocks are matched by client IP and URL**, not by a request ID. A block can be listed by mistake if its log lines fall either side of a log rotation or the time you entered, or if the two lines record the URL differently.
 - **No blocks doesn't mean no attacks.** Some rules only log a warning. Check the `HITS` column as well.
 - **Long lists are cut short** without a message. Each section shows its top 15 to 40 rows.
 - **Uninspected paths won't show rule hits**, such as WebSocket paths set to Passthrough in v23.
