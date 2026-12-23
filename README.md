@@ -1,0 +1,1 @@
+# wafcheck.sh
