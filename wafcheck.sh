@@ -58,6 +58,11 @@ function where(  s) {               # parameter NAME only, never its value
   else return "-"
   sub(/\.$/, "", s); return substr(s, 1, 50)
 }
+function key(c, u) {                # client + URL, ignoring how the URL was encoded
+  u = tolower(u)
+  gsub(/%[0-9a-f][0-9a-f]/, "", u); gsub(/\\x[0-9a-f][0-9a-f]/, "", u); gsub(/[^a-z0-9]/, "", u)
+  return c " " u
+}
 function kind(i) {
   if (i ~ /^(920|911)...$/) return "PROTOCOL"
   if (i ~ /^913...$/) return "SCANNER"
@@ -80,7 +85,7 @@ index($0, "ModSecurity:") {
     next
   }
   q = br("unique_id"); if (q == "") q = "line" NR
-  if (index($0, "Access denied")) blocked[q] = 1
+  if (index($0, "Access denied")) { blocked[q] = 1; bkey[q] = key(ip(), br("uri")); buri[q] = clean(br("uri")) }
   if (id == "949110" || id == "959100") {
     over[q] = 1; x = br("msg")
     if (match(x, /Total Score: [0-9]+/)) score[q] = substr(x, RSTART + 13, RLENGTH - 13)
@@ -104,14 +109,25 @@ site != "" && detail == "" && index($0, " statuscode=\"403\"") {
     if (x ~ /^https?:\/\//) { sub(/^https?:\/\/[^\/]*/, "", x); proxy[(kv("reason") == "WAF Anomaly" ? "WAF" : "server") " | " clean(x)]++ }
     else proxy[(kv("reason") == "WAF Anomaly" ? "WAF" : "server") " | (no destination in URL)"]++
   }
-  r = kv("reason"); if (r != "WAF Anomaly") other[r " | " clean(kv("url"))]++
+  r = kv("reason")
+  if (r == "WAF Anomaly") { x = key(kv("srcip"), kv("url")); anom[x]++; aurl[x] = clean(kv("url")) }
+  else other[r " | " clean(kv("url"))]++
 }
 END {
   if (site == "") { for (h in seen) printf "S%07d\t%d\t%d\t%s\n", deny[h], deny[h], seen[h], h; exit }
   if (detail != "") exit
   for (q in blocked) nb++
   for (q in over) if (!(q in blocked)) nm++
-  print "A\t" nb + 0 "\t" nm + 0 "\t" first "\t" last
+  # every WAF Anomaly 403 should pair with one blocked request; report any left over
+  for (q in blocked) {
+    paired[bkey[q]]++
+    if (!(q in list)) { nx++; noid["blocked, but no rule ID logged | " buri[q]]++ }
+  }
+  for (x in anom) {
+    n = anom[x] - paired[x]
+    if (n > 0) { nx += n; noid["no matching rule line | " aurl[x]] += n }
+  }
+  print "A\t" nb + 0 "\t" nm + 0 "\t" first "\t" last "\t" nx + 0
   for (q in list) if (q in blocked) {
     n = split(list[q], a, " ")
     for (i = 2; i <= n; i++) for (j = i; j > 1 && a[j] + 0 < a[j-1] + 0; j--) { x = a[j]; a[j] = a[j-1]; a[j-1] = x }
@@ -123,11 +139,12 @@ END {
   for (p in place) printf "P\t%07d\t%7d  %s\n", place[p], place[p], p
   for (p in combo) printf "C\t%07d\t%7d  %s\n", combo[p], combo[p], p
   for (p in gaveup) printf "E\t%07d\t%7d  %s\n", gaveup[p], gaveup[p], p
+  for (p in noid) printf "U\t%07d\t%7d  %s\n", noid[p], noid[p], p
   for (p in proxy) printf "X\t%07d\t%7d  %s\n", proxy[p], proxy[p], p
   for (p in other) printf "O\t%07d\t%7d  %s\n", other[p], other[p], p
 }'
 SITE=$(printf '%s' "$SITE" | tr 'A-Z' 'a-z')
-run() { awk -v site="$SITE" -v since="$SINCE" -v detail="$DETAIL" "$PROG" "$LOG"; }
+run() { LC_ALL=C awk -v site="$SITE" -v since="$SINCE" -v detail="$DETAIL" "$PROG" "$LOG"; }
 
 if [ -z "$SITE" ]; then
   echo "Sites with filter rule hits (blocked, log lines, site):"
@@ -147,6 +164,7 @@ echo "Log covers:       $(fld "$1" 4) to $(fld "$1" 5) (log time)"
 [ -n "$SINCE" ] && echo "Only counting:    after $SINCE"
 echo "Blocked requests: $(fld "$1" 2)"
 [ "$(fld "$1" 3)" != "0" ] && echo "Over the limit but not blocked (Monitor mode?): $(fld "$1" 3)"
+[ "$(fld "$1" 6)" != "0" ] && echo "WAF blocks with no rule to show: $(fld "$1" 6)"
 echo
 echo "--- Rules that fired"
 echo "ID       BLOCKED    HITS   IPS  TYPE      MESSAGE"
@@ -154,6 +172,9 @@ sect R 40
 echo
 echo "--- Rules behind each block (all IDs on a line | score | URL)"
 sect C 30
+echo
+echo "--- WAF blocks with no rule to show (why | URL) - check the raw log for these"
+sect U 20
 echo
 echo "--- Where each rule matched (ID | URL | parameter)"
 sect P 40
